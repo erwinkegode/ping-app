@@ -1,0 +1,307 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Default Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Global Helper Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsername(handle) {
+      return handle is string && handle.size() >= 3 && handle.size() <= 24 && handle.matches('^[a-z0-9_]+$');
+    }
+
+    function isValidPhoneKey(key) {
+      return key is string && key.size() >= 9 && key.size() <= 17 && key.matches('^p_[1-9][0-9]{6,14}$');
+    }
+
+    function isValidPhoneNumber(num) {
+      return num is string && num.size() >= 8 && num.size() <= 16 && num.matches('^\\+[1-9][0-9]{6,14}$');
+    }
+
+    function isPastOrNow(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidChatParticipants(chatId, participants) {
+      return participants is list &&
+             participants.size() == 2 &&
+             participants[0] is string &&
+             participants[1] is string &&
+             participants[0] < participants[1] &&
+             chatId == (participants[0] + '_' + participants[1]);
+    }
+
+    function otherParticipant(participants) {
+      return participants[0] == request.auth.uid ? participants[1] : participants[0];
+    }
+
+    function isValidPeerMap(data, fieldName, participants) {
+      return !(fieldName in data) || (
+        data[fieldName] is map &&
+        data[fieldName].keys().hasOnly(participants)
+      );
+    }
+
+    function isPeerKeyUnchanged(fieldName, peer) {
+      let oldMap = fieldName in existing() ? existing()[fieldName] : {};
+      let newMap = fieldName in incoming() ? incoming()[fieldName] : {};
+      return (peer in oldMap) == (peer in newMap) &&
+             (!(peer in oldMap) || newMap[peer] == oldMap[peer]);
+    }
+
+    // 3. Entity Validation Helpers
+    function isValidUserPrivate(data) {
+      return data.userId is string && isValidId(data.userId) &&
+             isValidUsername(data.username) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
+             data.email is string && data.email.size() <= 254 &&
+             (!('phoneNumber' in data) || isValidPhoneNumber(data.phoneNumber)) &&
+             data.showOnlineStatus is bool &&
+             isPastOrNow(data.createdAt) &&
+             isPastOrNow(data.updatedAt);
+    }
+
+    function isValidPublicProfile(data) {
+      return data.userId is string && isValidId(data.userId) &&
+             isValidUsername(data.username) &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 40 &&
+             data.online is bool &&
+             data.showOnlineStatus is bool &&
+             isPastOrNow(data.lastSeenAt) &&
+             isPastOrNow(data.updatedAt);
+    }
+
+    function isValidUsernameDoc(data, username) {
+      return data.userId is string && isValidId(data.userId) &&
+             data.username == username &&
+             isPastOrNow(data.createdAt);
+    }
+
+    function isValidPhoneLookupDoc(data, phoneKey) {
+      return data.userId is string && isValidId(data.userId) &&
+             data.phoneKey == phoneKey &&
+             isPastOrNow(data.createdAt);
+    }
+
+    function isValidUnreadMap(data) {
+      let p0 = data.participants[0];
+      let p1 = data.participants[1];
+      return data.unreadCounts is map &&
+             data.unreadCounts.size() == 2 &&
+             data.unreadCounts.keys().hasOnly(data.participants) &&
+             data.unreadCounts[p0] is int && data.unreadCounts[p0] >= 0 &&
+             data.unreadCounts[p1] is int && data.unreadCounts[p1] >= 0;
+    }
+
+    function isValidChat(chatId, data) {
+      return isValidChatParticipants(chatId, data.participants) &&
+             data.lastMessage is string && data.lastMessage.size() <= 2000 &&
+             data.lastSenderId is string && data.lastSenderId.size() <= 128 &&
+             (data.lastSenderId == '' || data.lastSenderId in data.participants) &&
+             data.lastMessageId is string && data.lastMessageId.size() <= 128 &&
+             isValidUnreadMap(data) &&
+             isValidPeerMap(data, 'typingBy', data.participants) &&
+             isValidPeerMap(data, 'lastReadBy', data.participants) &&
+             isPastOrNow(data.createdAt) &&
+             isPastOrNow(data.updatedAt);
+    }
+
+    function isValidMessage(chatId, data) {
+      return data.senderId is string && isValidId(data.senderId) &&
+             isValidChatParticipants(chatId, data.participants) &&
+             data.senderId in data.participants &&
+             data.text is string && data.text.size() >= 1 && data.text.size() <= 2000 &&
+             isPastOrNow(data.createdAt);
+    }
+
+    // 4. Collection Rules
+
+    // Private PII user record: owner read/write only, no listing
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'username', 'displayName', 'email', 'showOnlineStatus', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'displayName', 'email', 'phoneNumber', 'showOnlineStatus', 'createdAt', 'updatedAt']) &&
+                       isValidUserPrivate(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserPrivate(incoming()) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId &&
+                       incoming().email == existing().email &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().keys().hasOnly(['userId', 'username', 'displayName', 'email', 'phoneNumber', 'showOnlineStatus', 'createdAt', 'updatedAt']) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'phoneNumber', 'showOnlineStatus', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    // Public directory profile (no email or phone PII): direct get for signed-in users, no listing
+    match /publicProfiles/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'username', 'displayName', 'online', 'showOnlineStatus', 'lastSeenAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'displayName', 'online', 'showOnlineStatus', 'lastSeenAt', 'updatedAt']) &&
+                       isValidPublicProfile(incoming());
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidPublicProfile(incoming()) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == existing().userId && (
+                         incoming().diff(existing()).affectedKeys().hasOnly(['username', 'displayName', 'showOnlineStatus', 'online', 'lastSeenAt', 'updatedAt']) ||
+                         incoming().diff(existing()).affectedKeys().hasOnly(['online', 'lastSeenAt', 'updatedAt'])
+                       );
+
+      allow delete: if false;
+    }
+
+    // Unique lowercase username reservations & exact-match lookup
+    match /usernames/{username} {
+      allow get: if isSignedIn() && isValidUsername(username);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidUsername(username) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'username', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'username', 'createdAt']) &&
+                       isValidUsernameDoc(incoming(), username);
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidUsername(username) && existing().userId == request.auth.uid;
+    }
+
+    // Unique normalized international phone reservations & exact-match lookup
+    match /phoneLookups/{phoneKey} {
+      allow get: if isSignedIn() && isValidPhoneKey(phoneKey);
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidPhoneKey(phoneKey) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll(['userId', 'phoneKey', 'createdAt']) &&
+                       incoming().keys().hasOnly(['userId', 'phoneKey', 'createdAt']) &&
+                       isValidPhoneLookupDoc(incoming(), phoneKey);
+
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidPhoneKey(phoneKey) && existing().userId == request.auth.uid;
+    }
+
+    // 1-on-1 chat rooms keyed by lexicographically sorted uid1_uid2
+    match /chats/{chatId} {
+      allow get: if isSignedIn() && isValidId(chatId) && (
+        resource != null
+          ? request.auth.uid in existing().participants
+          : (chatId.matches('^' + request.auth.uid + '_.+$') || chatId.matches('^.+_' + request.auth.uid + '$'))
+      );
+
+      allow list: if isSignedIn() && request.auth.uid in existing().participants;
+
+      allow create: if isSignedIn() &&
+                       isValidId(chatId) &&
+                       request.auth.uid in incoming().participants &&
+                       incoming().keys().hasAll(['participants', 'lastMessage', 'lastSenderId', 'lastMessageId', 'unreadCounts', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['participants', 'lastMessage', 'lastSenderId', 'lastMessageId', 'unreadCounts', 'typingBy', 'lastReadBy', 'createdAt', 'updatedAt']) &&
+                       isValidChat(chatId, incoming()) &&
+                       incoming().lastMessage == '' &&
+                       incoming().lastSenderId == '' &&
+                       incoming().lastMessageId == '' &&
+                       incoming().unreadCounts[incoming().participants[0]] == 0 &&
+                       incoming().unreadCounts[incoming().participants[1]] == 0;
+
+      allow update: if isSignedIn() &&
+                       isValidId(chatId) &&
+                       isValidChat(chatId, incoming()) &&
+                       request.auth.uid in existing().participants &&
+                       incoming().participants == existing().participants &&
+                       incoming().createdAt == existing().createdAt && (
+                         // Action 1: Send message preview + increment peer unread count + optionally clear own typing
+                         (
+                           incoming().lastSenderId == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderId', 'lastMessageId', 'unreadCounts', 'typingBy', 'updatedAt']) &&
+                           incoming().unreadCounts[otherParticipant(existing().participants)] == existing().unreadCounts[otherParticipant(existing().participants)] + 1 &&
+                           incoming().unreadCounts[request.auth.uid] == 0 &&
+                           isPeerKeyUnchanged('typingBy', otherParticipant(existing().participants))
+                         ) ||
+                         // Action 2: Mark chat as read (resets own unread count & updates own lastReadBy)
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['unreadCounts', 'lastReadBy']) &&
+                           incoming().unreadCounts[request.auth.uid] == 0 &&
+                           incoming().unreadCounts[otherParticipant(existing().participants)] == existing().unreadCounts[otherParticipant(existing().participants)] &&
+                           isPeerKeyUnchanged('lastReadBy', otherParticipant(existing().participants)) &&
+                           (!('lastReadBy' in incoming()) || !(request.auth.uid in incoming().lastReadBy) || isPastOrNow(incoming().lastReadBy[request.auth.uid]))
+                         ) ||
+                         // Action 3: Typing indicator heartbeat/clear (own UID key only)
+                         (
+                           incoming().diff(existing()).affectedKeys().hasOnly(['typingBy']) &&
+                           isPeerKeyUnchanged('typingBy', otherParticipant(existing().participants)) &&
+                           (!('typingBy' in incoming()) || !(request.auth.uid in incoming().typingBy) || isPastOrNow(incoming().typingBy[request.auth.uid]))
+                         ) ||
+                         // Action 4: Refresh preview after sender deletes the latest message
+                         (
+                           existing().lastSenderId == request.auth.uid &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['lastMessage', 'lastSenderId', 'lastMessageId', 'updatedAt'])
+                         )
+                       );
+
+      allow delete: if false;
+
+      // Messages subcollection with denormalized participants for flat rule evaluation
+      match /messages/{messageId} {
+        allow get: if isSignedIn() &&
+                      isValidId(chatId) &&
+                      isValidId(messageId) &&
+                      request.auth.uid in existing().participants;
+
+        allow list: if isSignedIn() && request.auth.uid in existing().participants;
+
+        allow create: if isSignedIn() &&
+                         isValidId(chatId) &&
+                         isValidId(messageId) &&
+                         incoming().senderId == request.auth.uid &&
+                         request.auth.uid in incoming().participants &&
+                         incoming().keys().hasAll(['senderId', 'participants', 'text', 'createdAt']) &&
+                         incoming().keys().hasOnly(['senderId', 'participants', 'text', 'createdAt']) &&
+                         isValidMessage(chatId, incoming());
+
+        allow update: if false;
+
+        allow delete: if isSignedIn() &&
+                         isValidId(chatId) &&
+                         isValidId(messageId) &&
+                         existing().senderId == request.auth.uid &&
+                         request.auth.uid in existing().participants;
+      }
+    }
+  }
+}

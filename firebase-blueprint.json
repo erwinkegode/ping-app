@@ -1,0 +1,112 @@
+{
+  "entities": {
+    "UserPrivate": {
+      "title": "UserPrivate",
+      "description": "Private user account profile containing PII (email and optional international phone number). Owner read/write only.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching the document ID." },
+        "username": { "type": "string", "description": "Unique lowercase handle (3-24 chars, [a-z0-9_])." },
+        "displayName": { "type": "string", "description": "User display name (1-40 chars)." },
+        "email": { "type": "string", "description": "Google account email address (PII)." },
+        "phoneNumber": { "type": "string", "description": "Optional international E.164 phone number (e.g. +254712345678)." },
+        "showOnlineStatus": { "type": "boolean", "description": "Whether other users can see online presence." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on creation (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp updated on edits (FieldValue.serverTimestamp())." }
+      },
+      "required": ["userId", "username", "displayName", "email", "showOnlineStatus", "createdAt", "updatedAt"]
+    },
+    "PublicProfile": {
+      "title": "PublicProfile",
+      "description": "Publicly discoverable profile card without PII (no email or phone number).",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID matching the document ID." },
+        "username": { "type": "string", "description": "Unique lowercase handle." },
+        "displayName": { "type": "string", "description": "Display name shown in search and chats." },
+        "online": { "type": "boolean", "description": "Active foreground presence flag." },
+        "showOnlineStatus": { "type": "boolean", "description": "Whether presence should be surfaced publicly." },
+        "lastSeenAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last activity (FieldValue.serverTimestamp())." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of last profile/presence update." }
+      },
+      "required": ["userId", "username", "displayName", "online", "showOnlineStatus", "lastSeenAt", "updatedAt"]
+    },
+    "UsernameLookup": {
+      "title": "UsernameLookup",
+      "description": "Exact-match uniqueness lock and lookup document mapping lowercase username to UID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "username": { "type": "string", "description": "Lowercase username matching document ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on claim." }
+      },
+      "required": ["userId", "username", "createdAt"]
+    },
+    "PhoneLookup": {
+      "title": "PhoneLookup",
+      "description": "Exact-match uniqueness lock and lookup document mapping normalized p_<digits> phone key to UID.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase Auth UID." },
+        "phoneKey": { "type": "string", "description": "Normalized international phone key (p_<digits>) matching document ID." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on claim." }
+      },
+      "required": ["userId", "phoneKey", "createdAt"]
+    },
+    "Chat": {
+      "title": "Chat",
+      "description": "1-on-1 chat room with deterministic ID uid1_uid2 (lexicographically sorted).",
+      "type": "object",
+      "properties": {
+        "participants": { "type": "array", "description": "Exactly 2 sorted Firebase Auth UIDs." },
+        "lastMessage": { "type": "string", "description": "Preview text of latest message (0-2000 chars)." },
+        "lastSenderId": { "type": "string", "description": "UID of latest message sender, or empty string." },
+        "lastMessageId": { "type": "string", "description": "Document ID of latest message, or empty string." },
+        "unreadCounts": { "type": "object", "description": "Map of participant UID to unread message integer count." },
+        "typingBy": { "type": "object", "description": "Map of participant UID to last typing server timestamp." },
+        "lastReadBy": { "type": "object", "description": "Map of participant UID to last read server timestamp." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on room creation." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp of latest message activity." }
+      },
+      "required": ["participants", "lastMessage", "lastSenderId", "lastMessageId", "unreadCounts", "createdAt", "updatedAt"]
+    },
+    "Message": {
+      "title": "Message",
+      "description": "Single immutable text message inside a chat room. Denormalizes participants for flat rule checks.",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string", "description": "UID of the message author." },
+        "participants": { "type": "array", "description": "Denormalized pair of sorted participant UIDs matching parent chatId." },
+        "text": { "type": "string", "description": "Message body (1-2000 chars)." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp set on send." }
+      },
+      "required": ["senderId", "participants", "text", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserPrivate" },
+      "description": "Private user account records containing email and optional phone number."
+    },
+    "/publicProfiles/{userId}": {
+      "schema": { "$ref": "#/entities/PublicProfile" },
+      "description": "Public profile cards without PII for search results and active chat headers."
+    },
+    "/usernames/{username}": {
+      "schema": { "$ref": "#/entities/UsernameLookup" },
+      "description": "Unique lowercase username reservation and exact-match lookup index."
+    },
+    "/phoneLookups/{phoneKey}": {
+      "schema": { "$ref": "#/entities/PhoneLookup" },
+      "description": "Unique normalized international phone reservation and exact-match lookup index."
+    },
+    "/chats/{chatId}": {
+      "schema": { "$ref": "#/entities/Chat" },
+      "description": "1-on-1 chat rooms keyed by lexicographically sorted uid1_uid2."
+    },
+    "/chats/{chatId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/Message" },
+      "description": "Real-time message stream for a 1-on-1 chat room."
+    }
+  }
+}

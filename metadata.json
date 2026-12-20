@@ -1,0 +1,6 @@
+{
+  "name": "Ping",
+  "description": "Real-time 1-on-1 messaging app with unique username and phone lookup, presence indicators, unread badges, and Cloud Firestore sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
